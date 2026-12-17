@@ -1,0 +1,617 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net (Default-Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isVerified() && request.auth.uid == uid;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerified() && request.auth.token.email == 'lp.manbaulhuda@gmail.com';
+    }
+
+    function isGlobalAdmin() {
+      return isBootstrappedAdmin() || (
+        isVerified() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    // Single request-constant RBAC lookup per foundation
+    function hasMemberDoc(foundationId) {
+      return isVerified() &&
+        exists(/databases/$(database)/documents/foundations/$(foundationId)/members/$(request.auth.uid));
+    }
+
+    function memberData(foundationId) {
+      return get(/databases/$(database)/documents/foundations/$(foundationId)/members/$(request.auth.uid)).data;
+    }
+
+    function isActiveMember(foundationId) {
+      return hasMemberDoc(foundationId) && memberData(foundationId).status == 'active';
+    }
+
+    function hasRole(foundationId, role) {
+      return isActiveMember(foundationId) && memberData(foundationId).role == role;
+    }
+
+    function isFoundationAdmin(foundationId) {
+      return isGlobalAdmin() || hasRole(foundationId, 'administrator');
+    }
+
+    function isFoundationTreasurer(foundationId) {
+      return hasRole(foundationId, 'bendahara_yayasan');
+    }
+
+    function isUnitHead(foundationId, unitId) {
+      return hasRole(foundationId, 'kepala_unit') && memberData(foundationId).unitId == unitId;
+    }
+
+    function isUnitTreasurer(foundationId, unitId) {
+      return hasRole(foundationId, 'bendahara_unit') && memberData(foundationId).unitId == unitId;
+    }
+
+    function isClassTeacher(foundationId, classId) {
+      return hasRole(foundationId, 'wali_kelas') && memberData(foundationId).classId == classId;
+    }
+
+    function isCentralStaff(foundationId) {
+      return isFoundationAdmin(foundationId) || isFoundationTreasurer(foundationId);
+    }
+
+    function isUnitStaff(foundationId, unitId) {
+      return isUnitHead(foundationId, unitId) || isUnitTreasurer(foundationId, unitId);
+    }
+
+    function isGuardianOf(data) {
+      return isVerified() &&
+        data.guardianUids is list &&
+        data.guardianUids.size() <= 10 &&
+        request.auth.uid in data.guardianUids;
+    }
+
+    function isValidGuardianList(listVal) {
+      return listVal is list &&
+        listVal.size() <= 10 &&
+        (listVal.size() == 0 || (listVal[0] is string && listVal[0].size() <= 128));
+    }
+
+    // --- Validation Blueprints ---
+    function isValidUserProfile(data, uid) {
+      return data.keys().hasAll(['uid', 'displayName', 'activeRole', 'foundationId', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'displayName', 'activeRole', 'foundationId', 'createdAt', 'updatedAt']) &&
+        data.uid is string && data.uid == uid && data.uid.size() <= 128 &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 150 &&
+        data.activeRole in ['administrator', 'bendahara_yayasan', 'kepala_unit', 'bendahara_unit', 'wali_kelas', 'orang_tua'] &&
+        data.foundationId is string && data.foundationId.size() >= 1 && data.foundationId.size() <= 128 &&
+        data.createdAt is timestamp && data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivate(data, uid) {
+      return data.keys().hasAll(['uid', 'email', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'phone', 'address', 'createdAt', 'updatedAt']) &&
+        data.uid is string && data.uid == uid && data.uid.size() <= 128 &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 200 &&
+        (!('phone' in data) || (data.phone is string && data.phone.size() <= 30)) &&
+        (!('address' in data) || (data.address is string && data.address.size() <= 500)) &&
+        data.createdAt is timestamp && data.updatedAt is timestamp;
+    }
+
+    function isValidFoundation(data, foundationId) {
+      return data.keys().hasAll(['id', 'code', 'name', 'ownerId', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'code', 'name', 'address', 'ownerId', 'createdAt', 'updatedAt']) &&
+        data.id is string && data.id == foundationId && data.id.size() <= 128 &&
+        data.code is string && data.code.size() >= 2 && data.code.size() <= 20 &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 150 &&
+        (!('address' in data) || (data.address is string && data.address.size() <= 500)) &&
+        data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 &&
+        data.createdAt is timestamp && data.updatedAt is timestamp;
+    }
+
+    function isValidMember(data, uid) {
+      return data.keys().hasAll(['uid', 'displayName', 'role', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'displayName', 'role', 'unitId', 'classId', 'parentId', 'status', 'createdAt', 'updatedAt']) &&
+        data.uid is string && data.uid == uid && data.uid.size() <= 128 &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 150 &&
+        data.role in ['administrator', 'bendahara_yayasan', 'kepala_unit', 'bendahara_unit', 'wali_kelas', 'orang_tua'] &&
+        (!('unitId' in data) || (data.unitId is string && data.unitId.size() <= 128)) &&
+        (!('classId' in data) || (data.classId is string && data.classId.size() <= 128)) &&
+        (!('parentId' in data) || (data.parentId is string && data.parentId.size() <= 128)) &&
+        data.status in ['active', 'inactive'] &&
+        data.createdAt is timestamp && data.updatedAt is timestamp;
+    }
+
+    function isValidUnit(data, foundationId, unitId) {
+      return data.keys().hasAll(['id', 'foundationId', 'unitCode', 'unitName', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'foundationId', 'unitCode', 'unitName', 'address', 'phone', 'principalName', 'status', 'createdAt', 'updatedAt']) &&
+        data.id is string && data.id == unitId && data.id.size() <= 128 &&
+        data.foundationId is string && data.foundationId == foundationId && data.foundationId.size() <= 128 &&
+        data.unitCode is string && data.unitCode.size() >= 1 && data.unitCode.size() <= 20 &&
+        data.unitName is string && data.unitName.size() >= 2 && data.unitName.size() <= 150 &&
+        (!('address' in data) || (data.address is string && data.address.size() <= 400)) &&
+        (!('phone' in data) || (data.phone is string && data.phone.size() <= 30)) &&
+        (!('principalName' in data) || (data.principalName is string && data.principalName.size() <= 150)) &&
+        data.status in ['active', 'inactive'] &&
+        data.createdAt is timestamp && data.updatedAt is timestamp;
+    }
+
+    function isValidStudent(data, foundationId, studentId) {
+      return data.keys().hasAll(['id', 'foundationId', 'nis', 'fullName', 'gender', 'unitId', 'classId', 'academicYearId', 'guardianUids', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'foundationId', 'nis', 'nisn', 'fullName', 'gender', 'unitId', 'levelName', 'classId', 'academicYearId', 'guardianUids', 'status', 'createdAt', 'updatedAt']) &&
+        data.id is string && data.id == studentId && data.id.size() <= 128 &&
+        data.foundationId is string && data.foundationId == foundationId && data.foundationId.size() <= 128 &&
+        data.nis is string && data.nis.size() >= 1 && data.nis.size() <= 30 &&
+        (!('nisn' in data) || (data.nisn is string && data.nisn.size() <= 30)) &&
+        data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 150 &&
+        data.gender in ['L', 'P'] &&
+        data.unitId is string && data.unitId.size() >= 1 && data.unitId.size() <= 128 &&
+        (!('levelName' in data) || (data.levelName is string && data.levelName.size() <= 80)) &&
+        data.classId is string && data.classId.size() >= 1 && data.classId.size() <= 128 &&
+        data.academicYearId is string && data.academicYearId.size() >= 1 && data.academicYearId.size() <= 128 &&
+        isValidGuardianList(data.guardianUids) &&
+        data.status in ['active', 'transferred', 'graduated', 'inactive'] &&
+        data.createdAt is timestamp && data.updatedAt is timestamp;
+    }
+
+    function isValidInvoice(data, foundationId, invoiceId) {
+      return data.keys().hasAll(['id', 'foundationId', 'invoiceNumber', 'studentId', 'unitId', 'classId', 'academicYearId', 'guardianUids', 'grossAmount', 'discountAmount', 'netAmount', 'paidAmount', 'outstandingAmount', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'foundationId', 'invoiceNumber', 'studentId', 'unitId', 'classId', 'academicYearId', 'guardianUids', 'grossAmount', 'discountAmount', 'netAmount', 'paidAmount', 'outstandingAmount', 'status', 'createdAt', 'updatedAt']) &&
+        data.id is string && data.id == invoiceId && data.id.size() <= 128 &&
+        data.foundationId is string && data.foundationId == foundationId && data.foundationId.size() <= 128 &&
+        data.invoiceNumber is string && data.invoiceNumber.size() >= 2 && data.invoiceNumber.size() <= 50 &&
+        data.studentId is string && data.studentId.size() >= 1 && data.studentId.size() <= 128 &&
+        data.unitId is string && data.unitId.size() >= 1 && data.unitId.size() <= 128 &&
+        data.classId is string && data.classId.size() >= 1 && data.classId.size() <= 128 &&
+        data.academicYearId is string && data.academicYearId.size() >= 1 && data.academicYearId.size() <= 128 &&
+        isValidGuardianList(data.guardianUids) &&
+        data.grossAmount is int && data.grossAmount >= 0 &&
+        data.discountAmount is int && data.discountAmount >= 0 &&
+        data.netAmount is int && data.netAmount >= 0 &&
+        data.paidAmount is int && data.paidAmount >= 0 &&
+        data.outstandingAmount is int && data.outstandingAmount >= 0 &&
+        data.status in ['draft', 'issued', 'partial', 'paid', 'overdue', 'cancelled'] &&
+        data.createdAt is timestamp && data.updatedAt is timestamp;
+    }
+
+    function isValidPayment(data, foundationId, paymentId) {
+      return data.keys().hasAll(['id', 'foundationId', 'paymentNumber', 'idempotencyKey', 'studentId', 'unitId', 'classId', 'guardianUids', 'payerUid', 'amount', 'verificationStatus', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'foundationId', 'paymentNumber', 'idempotencyKey', 'studentId', 'unitId', 'classId', 'guardianUids', 'payerUid', 'amount', 'verificationStatus', 'createdAt', 'updatedAt']) &&
+        data.id is string && data.id == paymentId && data.id.size() <= 128 &&
+        data.foundationId is string && data.foundationId == foundationId && data.foundationId.size() <= 128 &&
+        data.paymentNumber is string && data.paymentNumber.size() >= 2 && data.paymentNumber.size() <= 50 &&
+        data.idempotencyKey is string && data.idempotencyKey.size() >= 4 && data.idempotencyKey.size() <= 100 &&
+        data.studentId is string && data.studentId.size() >= 1 && data.studentId.size() <= 128 &&
+        data.unitId is string && data.unitId.size() >= 1 && data.unitId.size() <= 128 &&
+        data.classId is string && data.classId.size() >= 1 && data.classId.size() <= 128 &&
+        isValidGuardianList(data.guardianUids) &&
+        data.payerUid is string && data.payerUid.size() >= 1 && data.payerUid.size() <= 128 &&
+        data.amount is int && data.amount > 0 &&
+        data.verificationStatus in ['pending', 'verified', 'rejected', 'posted', 'reversed'] &&
+        data.createdAt is timestamp && data.updatedAt is timestamp;
+    }
+
+    function isValidDiscountApplication(data, foundationId, appId) {
+      return data.keys().hasAll(['id', 'foundationId', 'studentId', 'unitId', 'invoiceId', 'guardianUids', 'applicantUid', 'stage', 'reason', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'foundationId', 'studentId', 'unitId', 'invoiceId', 'guardianUids', 'applicantUid', 'stage', 'reason', 'createdAt', 'updatedAt']) &&
+        data.id is string && data.id == appId && data.id.size() <= 128 &&
+        data.foundationId is string && data.foundationId == foundationId && data.foundationId.size() <= 128 &&
+        data.studentId is string && data.studentId.size() >= 1 && data.studentId.size() <= 128 &&
+        data.unitId is string && data.unitId.size() >= 1 && data.unitId.size() <= 128 &&
+        data.invoiceId is string && data.invoiceId.size() >= 1 && data.invoiceId.size() <= 128 &&
+        isValidGuardianList(data.guardianUids) &&
+        data.applicantUid is string && data.applicantUid.size() >= 1 && data.applicantUid.size() <= 128 &&
+        data.stage in ['pending_unit_treasurer', 'pending_unit_head', 'pending_foundation_treasurer', 'approved', 'rejected'] &&
+        data.reason is string && data.reason.size() >= 3 && data.reason.size() <= 500 &&
+        data.createdAt is timestamp && data.updatedAt is timestamp;
+    }
+
+    function isValidSavingsAccount(data, foundationId, accountId) {
+      return data.keys().hasAll(['id', 'foundationId', 'accountNumber', 'studentId', 'unitId', 'classId', 'guardianUids', 'accountType', 'cachedBalance', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'foundationId', 'accountNumber', 'studentId', 'unitId', 'classId', 'guardianUids', 'accountType', 'cachedBalance', 'createdAt', 'updatedAt']) &&
+        data.id is string && data.id == accountId && data.id.size() <= 128 &&
+        data.foundationId is string && data.foundationId == foundationId && data.foundationId.size() <= 128 &&
+        data.accountNumber is string && data.accountNumber.size() >= 2 && data.accountNumber.size() <= 50 &&
+        data.studentId is string && data.studentId.size() >= 1 && data.studentId.size() <= 128 &&
+        data.unitId is string && data.unitId.size() >= 1 && data.unitId.size() <= 128 &&
+        data.classId is string && data.classId.size() >= 1 && data.classId.size() <= 128 &&
+        isValidGuardianList(data.guardianUids) &&
+        data.accountType in ['sukarela', 'rutin', 'wajib', 'kegiatan', 'wisata', 'qurban'] &&
+        data.cachedBalance is int && data.cachedBalance >= 0 &&
+        data.createdAt is timestamp && data.updatedAt is timestamp;
+    }
+
+    function isValidSavingsTransaction(data, foundationId, txId) {
+      return data.keys().hasAll(['id', 'foundationId', 'accountId', 'studentId', 'unitId', 'guardianUids', 'transactionNumber', 'transactionType', 'amount', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'foundationId', 'accountId', 'studentId', 'unitId', 'guardianUids', 'transactionNumber', 'transactionType', 'amount', 'status', 'createdAt', 'updatedAt']) &&
+        data.id is string && data.id == txId && data.id.size() <= 128 &&
+        data.foundationId is string && data.foundationId == foundationId && data.foundationId.size() <= 128 &&
+        data.accountId is string && data.accountId.size() >= 1 && data.accountId.size() <= 128 &&
+        data.studentId is string && data.studentId.size() >= 1 && data.studentId.size() <= 128 &&
+        data.unitId is string && data.unitId.size() >= 1 && data.unitId.size() <= 128 &&
+        isValidGuardianList(data.guardianUids) &&
+        data.transactionNumber is string && data.transactionNumber.size() >= 2 && data.transactionNumber.size() <= 50 &&
+        data.transactionType in ['deposit', 'withdrawal', 'reversal'] &&
+        data.amount is int && data.amount > 0 &&
+        data.status in ['pending', 'posted', 'rejected', 'reversed'] &&
+        data.createdAt is timestamp && data.updatedAt is timestamp;
+    }
+
+    function isValidWorkspaceRecord(data, foundationId, recordId) {
+      return data.keys().hasAll(['id', 'foundationId', 'actorUid', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'foundationId', 'unitId', 'actorUid', 'status', 'createdAt', 'updatedAt']) &&
+        data.id is string && data.id == recordId && data.id.size() <= 128 &&
+        data.foundationId is string && data.foundationId == foundationId && data.foundationId.size() <= 128 &&
+        (!('unitId' in data) || (data.unitId is string && data.unitId.size() <= 128)) &&
+        data.actorUid is string && data.actorUid.size() >= 1 && data.actorUid.size() <= 128 &&
+        data.status is string && data.status.size() >= 1 && data.status.size() <= 40 &&
+        data.createdAt is timestamp && data.updatedAt is timestamp;
+    }
+
+    // --- Collection Match Blocks ---
+
+    // Admins Registry
+    match /admins/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isGlobalAdmin());
+      allow list: if false;
+      allow create, update, delete: if isValidId(uid) && isBootstrappedAdmin();
+    }
+
+    // Users (Public profile + Isolated PII subcollection)
+    match /users/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isGlobalAdmin());
+      allow list: if false;
+      allow create: if isValidId(uid) &&
+        isOwner(uid) &&
+        isValidUserProfile(incoming(), uid) &&
+        incoming().uid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (incoming().activeRole == 'orang_tua' || isGlobalAdmin());
+      allow update: if isValidId(uid) &&
+        isValidUserProfile(incoming(), uid) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isGlobalAdmin() ||
+          (isOwner(uid) && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']))
+        );
+      allow delete: if false;
+
+      match /private/{docId} {
+        allow get: if isValidId(uid) && isValidId(docId) && (isOwner(uid) || isGlobalAdmin());
+        allow list: if false;
+        allow create: if isValidId(uid) && isValidId(docId) &&
+          isOwner(uid) &&
+          isValidUserPrivate(incoming(), uid) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(uid) && isValidId(docId) &&
+          isOwner(uid) &&
+          isValidUserPrivate(incoming(), uid) &&
+          incoming().uid == existing().uid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['email', 'phone', 'address', 'updatedAt']);
+        allow delete: if false;
+      }
+    }
+
+    // Foundations
+    match /foundations/{foundationId} {
+      allow get: if isValidId(foundationId) && (isActiveMember(foundationId) || isGlobalAdmin());
+      allow list: if isGlobalAdmin() || (isVerified() && resource.data.ownerId == request.auth.uid);
+      allow create: if isValidId(foundationId) &&
+        isGlobalAdmin() &&
+        isValidFoundation(incoming(), foundationId) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(foundationId) &&
+        isFoundationAdmin(foundationId) &&
+        isValidFoundation(incoming(), foundationId) &&
+        incoming().id == existing().id &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['code', 'name', 'address', 'updatedAt']);
+      allow delete: if false;
+
+      // Members / Role Assignments
+      match /members/{uid} {
+        allow get: if isValidId(foundationId) && isValidId(uid) &&
+          (isOwner(uid) || isCentralStaff(foundationId) || isGlobalAdmin());
+        allow list: if isCentralStaff(foundationId) || (isVerified() && resource.data.uid == request.auth.uid);
+        allow create: if isValidId(foundationId) && isValidId(uid) &&
+          exists(/databases/$(database)/documents/foundations/$(foundationId)) &&
+          isValidMember(incoming(), uid) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          (
+            isFoundationAdmin(foundationId) ||
+            (isOwner(uid) && incoming().role == 'orang_tua' && incoming().status == 'active')
+          );
+        allow update: if isValidId(foundationId) && isValidId(uid) &&
+          isFoundationAdmin(foundationId) &&
+          isValidMember(incoming(), uid) &&
+          incoming().uid == existing().uid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'unitId', 'classId', 'parentId', 'status', 'updatedAt']);
+        allow delete: if false;
+      }
+
+      // Education Units
+      match /units/{unitId} {
+        allow get: if isValidId(foundationId) && isValidId(unitId) &&
+          (isCentralStaff(foundationId) || isUnitStaff(foundationId, unitId));
+        allow list: if isCentralStaff(foundationId) ||
+          (isActiveMember(foundationId) && resource.data.id == memberData(foundationId).unitId);
+        allow create: if isValidId(foundationId) && isValidId(unitId) &&
+          isFoundationAdmin(foundationId) &&
+          isValidUnit(incoming(), foundationId, unitId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(foundationId) && isValidId(unitId) &&
+          isFoundationAdmin(foundationId) &&
+          isValidUnit(incoming(), foundationId, unitId) &&
+          incoming().id == existing().id &&
+          incoming().foundationId == existing().foundationId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['unitCode', 'unitName', 'address', 'phone', 'principalName', 'status', 'updatedAt']);
+        allow delete: if false;
+      }
+
+      // Students
+      match /students/{studentId} {
+        allow get: if isValidId(foundationId) && isValidId(studentId) && (
+          isCentralStaff(foundationId) ||
+          isUnitStaff(foundationId, existing().unitId) ||
+          isClassTeacher(foundationId, existing().classId) ||
+          isGuardianOf(existing())
+        );
+        allow list: if isCentralStaff(foundationId) ||
+          (isActiveMember(foundationId) && memberData(foundationId).role in ['kepala_unit', 'bendahara_unit'] && resource.data.unitId == memberData(foundationId).unitId) ||
+          (isActiveMember(foundationId) && memberData(foundationId).role == 'wali_kelas' && resource.data.classId == memberData(foundationId).classId) ||
+          isGuardianOf(resource.data);
+        allow create: if isValidId(foundationId) && isValidId(studentId) &&
+          isFoundationAdmin(foundationId) &&
+          isValidStudent(incoming(), foundationId, studentId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(foundationId) && isValidId(studentId) &&
+          isFoundationAdmin(foundationId) &&
+          isValidStudent(incoming(), foundationId, studentId) &&
+          incoming().id == existing().id &&
+          incoming().foundationId == existing().foundationId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['nis', 'nisn', 'fullName', 'gender', 'unitId', 'levelName', 'classId', 'academicYearId', 'guardianUids', 'status', 'updatedAt']);
+        allow delete: if false;
+      }
+
+      // Invoices
+      match /invoices/{invoiceId} {
+        allow get: if isValidId(foundationId) && isValidId(invoiceId) && (
+          isCentralStaff(foundationId) ||
+          isUnitStaff(foundationId, existing().unitId) ||
+          isClassTeacher(foundationId, existing().classId) ||
+          isGuardianOf(existing())
+        );
+        allow list: if isCentralStaff(foundationId) ||
+          (isActiveMember(foundationId) && memberData(foundationId).role in ['kepala_unit', 'bendahara_unit'] && resource.data.unitId == memberData(foundationId).unitId) ||
+          (isActiveMember(foundationId) && memberData(foundationId).role == 'wali_kelas' && resource.data.classId == memberData(foundationId).classId) ||
+          isGuardianOf(resource.data);
+        allow create: if isValidId(foundationId) && isValidId(invoiceId) &&
+          isCentralStaff(foundationId) &&
+          isValidInvoice(incoming(), foundationId, invoiceId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(foundationId) && isValidId(invoiceId) &&
+          isValidInvoice(incoming(), foundationId, invoiceId) &&
+          incoming().id == existing().id &&
+          incoming().foundationId == existing().foundationId &&
+          incoming().studentId == existing().studentId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          existing().status != 'cancelled' &&
+          (
+            (isCentralStaff(foundationId) && incoming().diff(existing()).affectedKeys().hasOnly(['discountAmount', 'netAmount', 'paidAmount', 'outstandingAmount', 'status', 'updatedAt'])) ||
+            (isUnitTreasurer(foundationId, existing().unitId) && incoming().diff(existing()).affectedKeys().hasOnly(['paidAmount', 'outstandingAmount', 'status', 'updatedAt']))
+          );
+        allow delete: if false;
+      }
+
+      // Payments (Immutable once posted; reversals create a new record or transition posted -> reversed)
+      match /payments/{paymentId} {
+        allow get: if isValidId(foundationId) && isValidId(paymentId) && (
+          isCentralStaff(foundationId) ||
+          isUnitStaff(foundationId, existing().unitId) ||
+          isClassTeacher(foundationId, existing().classId) ||
+          isGuardianOf(existing())
+        );
+        allow list: if isCentralStaff(foundationId) ||
+          (isActiveMember(foundationId) && memberData(foundationId).role in ['kepala_unit', 'bendahara_unit'] && resource.data.unitId == memberData(foundationId).unitId) ||
+          (isActiveMember(foundationId) && memberData(foundationId).role == 'wali_kelas' && resource.data.classId == memberData(foundationId).classId) ||
+          isGuardianOf(resource.data);
+        allow create: if isValidId(foundationId) && isValidId(paymentId) &&
+          isValidPayment(incoming(), foundationId, paymentId) &&
+          incoming().payerUid == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          (
+            (isGuardianOf(incoming()) && incoming().verificationStatus == 'pending') ||
+            (isUnitTreasurer(foundationId, incoming().unitId) && incoming().verificationStatus == 'posted') ||
+            (isFoundationTreasurer(foundationId) && incoming().verificationStatus in ['pending', 'posted'])
+          );
+        allow update: if isValidId(foundationId) && isValidId(paymentId) &&
+          isValidPayment(incoming(), foundationId, paymentId) &&
+          incoming().id == existing().id &&
+          incoming().foundationId == existing().foundationId &&
+          incoming().paymentNumber == existing().paymentNumber &&
+          incoming().idempotencyKey == existing().idempotencyKey &&
+          incoming().payerUid == existing().payerUid &&
+          incoming().amount == existing().amount &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          existing().verificationStatus != 'rejected' &&
+          existing().verificationStatus != 'reversed' &&
+          isFoundationTreasurer(foundationId) &&
+          (
+            (existing().verificationStatus == 'pending' && incoming().verificationStatus in ['posted', 'rejected'] && incoming().diff(existing()).affectedKeys().hasOnly(['verificationStatus', 'updatedAt'])) ||
+            (existing().verificationStatus == 'posted' && incoming().verificationStatus == 'reversed' && incoming().diff(existing()).affectedKeys().hasOnly(['verificationStatus', 'updatedAt']))
+          );
+        allow delete: if false;
+      }
+
+      // Discount Applications (Strict 3-Level Sequential Approval)
+      match /discountApplications/{appId} {
+        allow get: if isValidId(foundationId) && isValidId(appId) && (
+          isCentralStaff(foundationId) ||
+          isUnitStaff(foundationId, existing().unitId) ||
+          isGuardianOf(existing())
+        );
+        allow list: if isCentralStaff(foundationId) ||
+          (isActiveMember(foundationId) && memberData(foundationId).role in ['kepala_unit', 'bendahara_unit'] && resource.data.unitId == memberData(foundationId).unitId) ||
+          isGuardianOf(resource.data);
+        allow create: if isValidId(foundationId) && isValidId(appId) &&
+          isValidDiscountApplication(incoming(), foundationId, appId) &&
+          incoming().applicantUid == request.auth.uid &&
+          incoming().stage == 'pending_unit_treasurer' &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          (isGuardianOf(incoming()) || isUnitTreasurer(foundationId, incoming().unitId));
+        allow update: if isValidId(foundationId) && isValidId(appId) &&
+          isValidDiscountApplication(incoming(), foundationId, appId) &&
+          incoming().id == existing().id &&
+          incoming().foundationId == existing().foundationId &&
+          incoming().applicantUid == existing().applicantUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          existing().stage != 'approved' &&
+          existing().stage != 'rejected' &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['stage', 'reason', 'updatedAt']) &&
+          (
+            (isUnitTreasurer(foundationId, existing().unitId) && existing().stage == 'pending_unit_treasurer' && incoming().stage in ['pending_unit_head', 'rejected']) ||
+            (isUnitHead(foundationId, existing().unitId) && existing().stage == 'pending_unit_head' && incoming().stage in ['pending_foundation_treasurer', 'rejected']) ||
+            (isFoundationTreasurer(foundationId) && existing().stage == 'pending_foundation_treasurer' && incoming().stage in ['approved', 'rejected'])
+          );
+        allow delete: if false;
+      }
+
+      // Savings Accounts (Unit-Managed Liabilities)
+      match /savingsAccounts/{accountId} {
+        allow get: if isValidId(foundationId) && isValidId(accountId) && (
+          isCentralStaff(foundationId) ||
+          isUnitStaff(foundationId, existing().unitId) ||
+          isGuardianOf(existing())
+        );
+        allow list: if isCentralStaff(foundationId) ||
+          (isActiveMember(foundationId) && memberData(foundationId).role in ['kepala_unit', 'bendahara_unit'] && resource.data.unitId == memberData(foundationId).unitId) ||
+          isGuardianOf(resource.data);
+        allow create: if isValidId(foundationId) && isValidId(accountId) &&
+          isUnitTreasurer(foundationId, incoming().unitId) &&
+          isValidSavingsAccount(incoming(), foundationId, accountId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(foundationId) && isValidId(accountId) &&
+          isUnitTreasurer(foundationId, existing().unitId) &&
+          isValidSavingsAccount(incoming(), foundationId, accountId) &&
+          incoming().id == existing().id &&
+          incoming().foundationId == existing().foundationId &&
+          incoming().unitId == existing().unitId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['cachedBalance', 'updatedAt']);
+        allow delete: if false;
+      }
+
+      // Savings Transactions (Ledger)
+      match /savingsTransactions/{txId} {
+        allow get: if isValidId(foundationId) && isValidId(txId) && (
+          isCentralStaff(foundationId) ||
+          isUnitStaff(foundationId, existing().unitId) ||
+          isGuardianOf(existing())
+        );
+        allow list: if isCentralStaff(foundationId) ||
+          (isActiveMember(foundationId) && memberData(foundationId).role in ['kepala_unit', 'bendahara_unit'] && resource.data.unitId == memberData(foundationId).unitId) ||
+          isGuardianOf(resource.data);
+        allow create: if isValidId(foundationId) && isValidId(txId) &&
+          isUnitTreasurer(foundationId, incoming().unitId) &&
+          isValidSavingsTransaction(incoming(), foundationId, txId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(foundationId) && isValidId(txId) &&
+          isValidSavingsTransaction(incoming(), foundationId, txId) &&
+          incoming().id == existing().id &&
+          incoming().foundationId == existing().foundationId &&
+          incoming().unitId == existing().unitId &&
+          incoming().amount == existing().amount &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          existing().status != 'rejected' &&
+          existing().status != 'reversed' &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) &&
+          (
+            (isUnitHead(foundationId, existing().unitId) && existing().status == 'pending' && incoming().status in ['posted', 'rejected']) ||
+            (isUnitTreasurer(foundationId, existing().unitId) && existing().status == 'posted' && incoming().status == 'reversed')
+          );
+        allow delete: if false;
+      }
+
+      // Workspace Records (Tariffs, Remittances, Expenses, Journals, Audit Logs)
+      match /records/{recordId} {
+        allow get: if isValidId(foundationId) && isValidId(recordId) && (
+          isCentralStaff(foundationId) ||
+          (isActiveMember(foundationId) && 'unitId' in existing() && existing().unitId == memberData(foundationId).unitId) ||
+          (isVerified() && existing().actorUid == request.auth.uid)
+        );
+        allow list: if isCentralStaff(foundationId) ||
+          (isActiveMember(foundationId) && memberData(foundationId).role in ['kepala_unit', 'bendahara_unit'] && resource.data.unitId == memberData(foundationId).unitId) ||
+          (isVerified() && resource.data.actorUid == request.auth.uid);
+        allow create: if isValidId(foundationId) && isValidId(recordId) &&
+          isActiveMember(foundationId) &&
+          isValidWorkspaceRecord(incoming(), foundationId, recordId) &&
+          incoming().actorUid == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(foundationId) && isValidId(recordId) &&
+          isCentralStaff(foundationId) &&
+          isValidWorkspaceRecord(incoming(), foundationId, recordId) &&
+          incoming().id == existing().id &&
+          incoming().foundationId == existing().foundationId &&
+          incoming().actorUid == existing().actorUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+        allow delete: if false;
+      }
+    }
+  }
+}

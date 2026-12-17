@@ -1,0 +1,6 @@
+{
+  "name": "SIKAP — Sistem Informasi Keuangan Pendidikan Terintegrasi",
+  "description": "Aplikasi web manajemen keuangan pendidikan multi-unit terpusat untuk pembayaran siswa, tagihan, diskon bertingkat, tabungan per unit, kas, jurnal, dan laporan konsolidasi yayasan.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
